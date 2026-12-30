@@ -1,3 +1,14 @@
+
+
+
+
+Duong Huy Nguyen
+
+
+index
+
+Export
+
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -786,7 +797,7 @@
             syncAccessUI();
         }
 
-        // IndexedDB + localStorage fallback (chỉ ghi đè khi nạp file mới hoặc bấm Xóa lưu)
+        // IndexedDB + localStorage fallback
         function openStorageDB() {
             return new Promise((resolve, reject) => {
                 if (!window.indexedDB) return reject(new Error('No IndexedDB'));
@@ -860,6 +871,34 @@
                     tx.onerror = () => reject(tx.error);
                 });
             } catch { return false; }
+        }
+
+        async function loadSharedSnapshotIfAvailable() {
+            const candidates = [
+                new URL('./DuLieu_C12-TS_DongBo_Drive.json', window.location.href).toString(),
+                new URL('./dulieu_c12-ts_dongbo_drive.json', window.location.href).toString()
+            ];
+
+            for (const url of candidates) {
+                try {
+                    const res = await fetch(url, { cache: 'no-store' });
+                    if (!res.ok) continue;
+                    const ct = res.headers.get('content-type') || '';
+                    if (ct.includes('text/html')) continue;
+                    const parsed = await res.json();
+                    if (!parsed?.sheetsData) continue;
+                    return {
+                        fileName: parsed.fileName || 'DuLieu_C12-TS_DongBo_Drive.json',
+                        sheetsData: parsed.sheetsData,
+                        sheetName: parsed.sheetName || Object.keys(parsed.sheetsData)[0],
+                        selectedRowIdx: parsed.selectedRowIdx || 0,
+                        updatedAt: parsed.updatedAt || new Date().toISOString()
+                    };
+                } catch {
+                    // Thử đường dẫn tiếp theo
+                }
+            }
+            return null;
         }
 
         function formatSavedTime(iso) {
@@ -946,7 +985,13 @@
         window.addEventListener('DOMContentLoaded', async () => {
             lucide.createIcons();
             setupExcelDropzone();
-            const saved = await loadExcelSnapshotFromDB();
+            let saved = await loadExcelSnapshotFromDB();
+            if (!saved?.sheetsData) {
+                saved = await loadSharedSnapshotIfAvailable();
+                if (saved?.sheetsData) {
+                    await saveExcelSnapshotToDB(saved);
+                }
+            }
             if (saved?.sheetsData) {
                 restoreSnapshotIntoApp(saved);
                 updateStorageStatusBanner(saved);
@@ -1099,7 +1144,7 @@
             const itemEHtml = (typeof surplusNext === 'number' && surplusNext > 0)
                 ? `<strong>e)</strong> Số nộp thừa ghi nộp cho kỳ sau là: <strong>${escapeHtml(surplusNext.toLocaleString('en-US'))}</strong> VNĐ`
                 : `<strong>e)</strong> Tổng số nộp thiếu là <strong>${escapeHtml(formatC12Cell(deficitNext, {}) || '0')}</strong> đồng${banksHtml}`;
-            const signerLines = String(m.signerTitle || 'GIÁM ĐỐC').split('\n').map(l => `<div>${escapeHtml(l)}</div>`).join('');
+            const signerLines = String(m.signerTitle || 'GIÁM ĐỐC').split('\\n').map(l => `<div>${escapeHtml(l)}</div>`).join('');
             document.getElementById('a4-page-2').innerHTML = `
                 <table class="c12-table" style="margin-bottom:10px;">${buildTableHeaderHtml()}<tbody>${buildIndicatorRowsHtml(codes)}</tbody></table>
                 <div style="font-size:9.8pt;line-height:1.4;">
