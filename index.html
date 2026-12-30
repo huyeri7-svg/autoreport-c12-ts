@@ -568,6 +568,7 @@
         const DB_VERSION = 1;
         const STORE_NAME = 'excel_snapshots';
         const SNAPSHOT_KEY = 'latest_c12_excel';
+        const LS_FALLBACK_KEY = 'AutoReportC12TS_Fallback_v1';
 
         function normalizeText(str) {
             return String(str ?? '')
@@ -785,7 +786,7 @@
             syncAccessUI();
         }
 
-        // IndexedDB
+        // IndexedDB + localStorage fallback (chỉ ghi đè khi nạp file mới hoặc bấm Xóa lưu)
         function openStorageDB() {
             return new Promise((resolve, reject) => {
                 if (!window.indexedDB) return reject(new Error('No IndexedDB'));
@@ -798,28 +799,58 @@
                 req.onerror = () => reject(req.error);
             });
         }
+        function saveFallbackLocalStorage(record) {
+            try {
+                localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(record));
+                return true;
+            } catch {
+                return false;
+            }
+        }
+        function loadFallbackLocalStorage() {
+            try {
+                const raw = localStorage.getItem(LS_FALLBACK_KEY);
+                return raw ? JSON.parse(raw) : null;
+            } catch {
+                return null;
+            }
+        }
+        function clearFallbackLocalStorage() {
+            try { localStorage.removeItem(LS_FALLBACK_KEY); } catch {}
+        }
+
         async function saveExcelSnapshotToDB(payload) {
+            const record = { id: SNAPSHOT_KEY, ...payload, updatedAt: payload.updatedAt || new Date().toISOString() };
+            let idbOk = false;
             try {
                 const db = await openStorageDB();
-                return await new Promise((resolve, reject) => {
+                idbOk = await new Promise((resolve, reject) => {
                     const tx = db.transaction(STORE_NAME, 'readwrite');
-                    tx.objectStore(STORE_NAME).put({ id: SNAPSHOT_KEY, ...payload, updatedAt: new Date().toISOString() });
+                    tx.objectStore(STORE_NAME).put(record);
                     tx.oncomplete = () => resolve(true);
                     tx.onerror = () => reject(tx.error);
                 });
-            } catch { return false; }
+            } catch {
+                idbOk = false;
+            }
+            const lsOk = saveFallbackLocalStorage(record);
+            return idbOk || lsOk;
         }
         async function loadExcelSnapshotFromDB() {
             try {
                 const db = await openStorageDB();
-                return await new Promise((resolve, reject) => {
+                const idbRecord = await new Promise((resolve, reject) => {
                     const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(SNAPSHOT_KEY);
                     req.onsuccess = () => resolve(req.result || null);
                     req.onerror = () => reject(req.error);
                 });
-            } catch { return null; }
+                if (idbRecord?.sheetsData) return idbRecord;
+            } catch {}
+            const lsRecord = loadFallbackLocalStorage();
+            return lsRecord?.sheetsData ? lsRecord : null;
         }
         async function deleteExcelSnapshotFromDB() {
+            clearFallbackLocalStorage();
             try {
                 const db = await openStorageDB();
                 return await new Promise((resolve, reject) => {
@@ -831,6 +862,14 @@
             } catch { return false; }
         }
 
+        function formatSavedTime(iso) {
+            if (!iso) return '';
+            const d = new Date(iso);
+            if (isNaN(d.getTime())) return '';
+            const p = n => String(n).padStart(2, '0');
+            return `${p(d.getHours())}:${p(d.getMinutes())} ${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
+        }
+
         function updateStorageStatusBanner(snapshot) {
             const statusEl = document.getElementById('storage-status-text');
             const clearBtn = document.getElementById('btn-clear-saved-db');
@@ -839,7 +878,8 @@
             if (snapshot && snapshot.sheetsData) {
                 const active = snapshot.sheetName || Object.keys(snapshot.sheetsData)[0] || '';
                 const count = (snapshot.sheetsData[active]?.rows || []).length;
-                statusEl.innerHTML = `Đã lưu <strong>${escapeHtml(snapshot.fileName || 'Excel')}</strong> (${count} đơn vị)`;
+                const timeStr = formatSavedTime(snapshot.updatedAt);
+                statusEl.innerHTML = `Đã lưu <strong>${escapeHtml(snapshot.fileName || 'Excel')}</strong> (${count} đơn vị)${timeStr ? ` • ${timeStr}` : ''} — giữ đến khi nạp file mới`;
                 clearBtn?.classList.remove('hidden'); clearBtn?.classList.add('inline-flex');
                 exportBtn?.classList.remove('hidden'); exportBtn?.classList.add('inline-flex');
             } else {
@@ -880,12 +920,12 @@
                         sheetsData: parsed.sheetsData,
                         sheetName: parsed.sheetName || Object.keys(parsed.sheetsData)[0],
                         selectedRowIdx: parsed.selectedRowIdx || 0,
-                        updatedAt: parsed.updatedAt || new Date().toISOString()
+                        updatedAt: new Date().toISOString()
                     };
                     restoreSnapshotIntoApp(snap);
                     await saveExcelSnapshotToDB(snap);
                     updateStorageStatusBanner(snap);
-                    showToast('Đã nạp bản lưu .json!', 'success');
+                    showToast('Đã thay thế & lưu bản lưu .json mới!', 'success');
                 } catch { showToast('Lỗi đọc file .json!', 'error'); }
                 finally { event.target.value = ''; }
             };
@@ -1109,10 +1149,12 @@
                     rawExcelState.updatedAt = nowIso;
                     setupSheetSelectorUI(wb.SheetNames, firstSheet);
                     parseRawSheet(firstSheet, 0);
-                    await saveExcelSnapshotToDB({ fileName: file.name, sheetsData, sheetName: firstSheet, selectedRowIdx: 0 });
-                    updateStorageStatusBanner({ fileName: file.name, sheetsData, sheetName: firstSheet, updatedAt: nowIso });
-                    showToast(`Đã nạp & lưu "${file.name}".`, 'success');
+                    const snap = { fileName: file.name, sheetsData, sheetName: firstSheet, selectedRowIdx: 0, updatedAt: nowIso };
+                    await saveExcelSnapshotToDB(snap);
+                    updateStorageStatusBanner(snap);
+                    showToast(`Đã thay thế & lưu cố định "${file.name}".`, 'success');
                 } catch { showToast('Lỗi đọc file Excel!', 'error'); }
+                finally { document.getElementById('excel-file-input').value = ''; }
             };
             reader.readAsArrayBuffer(file);
         }
