@@ -1,14 +1,3 @@
-
-
-
-
-Duong Huy Nguyen
-
-
-index
-
-Export
-
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -243,7 +232,51 @@ Export
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                     <span>Xóa lưu</span>
                 </button>
+                <button type="button" onclick="toggleGithubConfigModal()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 transition-colors cursor-pointer">
+                    <i data-lucide="github" class="w-3.5 h-3.5"></i>
+                    <span>Cấu hình GitHub</span>
+                </button>
             </div>
+        </div>
+
+        <!-- MODAL CẤU HÌNH ĐỒNG BỘ GITHUB (CHỈ ADMIN) -->
+        <div id="github-config-panel" class="hidden bg-slate-900 text-slate-200 rounded-2xl border border-indigo-500/40 p-4 shadow-sm space-y-3 text-xs no-print">
+            <div class="flex items-center justify-between gap-2">
+                <div class="font-semibold text-indigo-200 flex items-center gap-1.5">
+                    <i data-lucide="github" class="w-4 h-4"></i>
+                    <span>Tự động ghi đè JSON lên GitHub Repo (Contents API)</span>
+                </div>
+                <button type="button" onclick="toggleGithubConfigModal()" class="text-slate-400 hover:text-white cursor-pointer">Đóng</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Owner (user/org)</label>
+                    <input type="text" id="gh-owner" placeholder="vd: nguyenduonghuy" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-white outline-none">
+                </div>
+                <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Repo</label>
+                    <input type="text" id="gh-repo" placeholder="vd: autoreport-c12" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-white outline-none">
+                </div>
+                <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Branch</label>
+                    <input type="text" id="gh-branch" placeholder="main" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-white outline-none">
+                </div>
+                <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Đường dẫn file JSON</label>
+                    <input type="text" id="gh-path" placeholder="DuLieu_C12-TS_DongBo_Drive.json" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-white outline-none">
+                </div>
+            </div>
+            <div class="flex flex-wrap items-end gap-3">
+                <div class="flex-1 min-w-[240px]">
+                    <label class="block text-[11px] text-slate-400 mb-1">GitHub Fine-grained PAT (quyền Contents: Read &amp; Write trên repo này — lưu trên máy admin)</label>
+                    <input type="password" id="gh-token" placeholder="github_pat_..." class="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-white outline-none">
+                </div>
+                <button type="button" onclick="saveGithubConfigFromUI()" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">Lưu cấu hình</button>
+                <button type="button" onclick="syncSnapshotToGithub(getCurrentSnapshotForSync(), true)" class="px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white font-semibold cursor-pointer">Đồng bộ ngay</button>
+            </div>
+            <p class="text-[11px] text-amber-300/90">
+                Lưu ý: Token chỉ lưu cục bộ trên máy admin (<code>sessionStorage</code>/<code>localStorage</code> của trình duyệt admin), không xuất ra file JSON. Nếu repo công khai, cân nhắc dùng backend/Worker trung gian để không lộ <code>dienthoai</code>.
+            </p>
         </div>
 
         <!-- BANNER TÓM TẮT & XUẤT -->
@@ -964,7 +997,8 @@ Export
                     restoreSnapshotIntoApp(snap);
                     await saveExcelSnapshotToDB(snap);
                     updateStorageStatusBanner(snap);
-                    showToast('Đã thay thế & lưu bản lưu .json mới!', 'success');
+                    const ghOk = await syncSnapshotToGithub(snap, false);
+                    showToast(ghOk ? 'Đã lưu & tự đồng bộ .json lên GitHub!' : 'Đã thay thế & lưu bản lưu .json mới trên máy.', 'success');
                 } catch { showToast('Lỗi đọc file .json!', 'error'); }
                 finally { event.target.value = ''; }
             };
@@ -982,15 +1016,172 @@ Export
             showToast('Đã xóa dữ liệu đã lưu.', 'info');
         }
 
+        const GH_CONFIG_KEY = 'AutoReportC12TS_GitHub_Config_v1';
+
+        function loadGithubConfig() {
+            try {
+                const raw = localStorage.getItem(GH_CONFIG_KEY);
+                const parsed = raw ? JSON.parse(raw) : {};
+                return {
+                    owner: parsed.owner || '',
+                    repo: parsed.repo || '',
+                    branch: parsed.branch || 'main',
+                    path: parsed.path || 'DuLieu_C12-TS_DongBo_Drive.json',
+                    token: parsed.token || ''
+                };
+            } catch {
+                return { owner: '', repo: '', branch: 'main', path: 'DuLieu_C12-TS_DongBo_Drive.json', token: '' };
+            }
+        }
+
+        function saveGithubConfigToStorage(cfg) {
+            try {
+                localStorage.setItem(GH_CONFIG_KEY, JSON.stringify(cfg));
+            } catch {}
+        }
+
+        function populateGithubConfigUI() {
+            const cfg = loadGithubConfig();
+            const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+            setVal('gh-owner', cfg.owner);
+            setVal('gh-repo', cfg.repo);
+            setVal('gh-branch', cfg.branch || 'main');
+            setVal('gh-path', cfg.path || 'DuLieu_C12-TS_DongBo_Drive.json');
+            setVal('gh-token', cfg.token);
+        }
+
+        function toggleGithubConfigModal() {
+            if (authRole !== 'admin') return;
+            const panel = document.getElementById('github-config-panel');
+            if (!panel) return;
+            const willShow = panel.classList.contains('hidden');
+            if (willShow) populateGithubConfigUI();
+            panel.classList.toggle('hidden', !willShow);
+            lucide.createIcons();
+        }
+
+        function saveGithubConfigFromUI() {
+            if (authRole !== 'admin') return;
+            const cfg = {
+                owner: (document.getElementById('gh-owner')?.value || '').trim(),
+                repo: (document.getElementById('gh-repo')?.value || '').trim(),
+                branch: (document.getElementById('gh-branch')?.value || 'main').trim() || 'main',
+                path: (document.getElementById('gh-path')?.value || 'DuLieu_C12-TS_DongBo_Drive.json').trim() || 'DuLieu_C12-TS_DongBo_Drive.json',
+                token: (document.getElementById('gh-token')?.value || '').trim()
+            };
+            saveGithubConfigToStorage(cfg);
+            showToast('Đã lưu cấu hình GitHub trên máy admin.', 'success');
+        }
+
+        function getCurrentSnapshotForSync() {
+            return {
+                app: 'AutoReport_C12-TS',
+                fileName: rawExcelState.fileName || 'DuLieu_C12-TS_DongBo_Drive.json',
+                sheetsData: rawExcelState.sheetsData,
+                sheetName: rawExcelState.sheetName,
+                selectedRowIdx: rawExcelState.selectedRowIdx || 0,
+                updatedAt: rawExcelState.updatedAt || new Date().toISOString()
+            };
+        }
+
+        function encodeUtf8ToBase64(text) {
+            const bytes = new TextEncoder().encode(text);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin);
+        }
+
+        async function syncSnapshotToGithub(snapshot, showFeedback = false) {
+            if (authRole !== 'admin' || !snapshot?.sheetsData) return false;
+            const cfg = loadGithubConfig();
+            if (!cfg.owner || !cfg.repo || !cfg.token) {
+                if (showFeedback) showToast('Vui lòng nhập Owner, Repo và Token GitHub trước.', 'warning');
+                return false;
+            }
+            const cleanPath = cfg.path.replace(/^\/+/, '');
+            const apiUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${cleanPath.split('/').map(encodeURIComponent).join('/')}`;
+            const headers = {
+                'Accept': 'application/vnd.github+json',
+                'Authorization': `Bearer ${cfg.token}`,
+                'Content-Type': 'application/json'
+            };
+
+            try {
+                let sha = '';
+                const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(cfg.branch)}`, { headers, cache: 'no-store' });
+                if (getRes.ok) {
+                    const existing = await getRes.json();
+                    sha = existing?.sha || '';
+                }
+
+                const payloadStr = JSON.stringify({
+                    app: 'AutoReport_C12-TS',
+                    fileName: snapshot.fileName,
+                    sheetsData: snapshot.sheetsData,
+                    sheetName: snapshot.sheetName,
+                    selectedRowIdx: snapshot.selectedRowIdx || 0,
+                    updatedAt: snapshot.updatedAt || new Date().toISOString()
+                });
+
+                const putBody = {
+                    message: `Update C12-TS snapshot (${snapshot.fileName || 'Excel'})`,
+                    content: encodeUtf8ToBase64(payloadStr),
+                    branch: cfg.branch
+                };
+                if (sha) putBody.sha = sha;
+
+                const putRes = await fetch(apiUrl, {
+                    method: 'PUT',
+                    headers,
+                    body: JSON.stringify(putBody)
+                });
+                if (!putRes.ok) {
+                    if (showFeedback) showToast(`Lỗi ghi GitHub (${putRes.status}). Kiểm tra token & quyền Contents.`, 'error');
+                    return false;
+                }
+                if (showFeedback) showToast('Đã tự động cập nhật JSON lên GitHub!', 'success');
+                return true;
+            } catch {
+                if (showFeedback) showToast('Không thể kết nối GitHub API.', 'error');
+                return false;
+            }
+        }
+
+        async function loadSnapshotFromGithubContents() {
+            const cfg = loadGithubConfig();
+            if (!cfg.owner || !cfg.repo) return null;
+            const cleanPath = (cfg.path || 'DuLieu_C12-TS_DongBo_Drive.json').replace(/^\/+/, '');
+            const branch = cfg.branch || 'main';
+            const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/${encodeURIComponent(branch)}/${cleanPath.split('/').map(encodeURIComponent).join('/')}`;
+            try {
+                const res = await fetch(rawUrl, { cache: 'no-store' });
+                if (!res.ok) return null;
+                const parsed = await res.json();
+                if (!parsed?.sheetsData) return null;
+                return {
+                    fileName: parsed.fileName || cleanPath,
+                    sheetsData: parsed.sheetsData,
+                    sheetName: parsed.sheetName || Object.keys(parsed.sheetsData)[0],
+                    selectedRowIdx: parsed.selectedRowIdx || 0,
+                    updatedAt: parsed.updatedAt || new Date().toISOString()
+                };
+            } catch {
+                return null;
+            }
+        }
+
         window.addEventListener('DOMContentLoaded', async () => {
             lucide.createIcons();
             setupExcelDropzone();
             let saved = await loadExcelSnapshotFromDB();
             if (!saved?.sheetsData) {
                 saved = await loadSharedSnapshotIfAvailable();
-                if (saved?.sheetsData) {
-                    await saveExcelSnapshotToDB(saved);
-                }
+            }
+            if (!saved?.sheetsData) {
+                saved = await loadSnapshotFromGithubContents();
+            }
+            if (saved?.sheetsData) {
+                await saveExcelSnapshotToDB(saved);
             }
             if (saved?.sheetsData) {
                 restoreSnapshotIntoApp(saved);
@@ -1144,7 +1335,7 @@ Export
             const itemEHtml = (typeof surplusNext === 'number' && surplusNext > 0)
                 ? `<strong>e)</strong> Số nộp thừa ghi nộp cho kỳ sau là: <strong>${escapeHtml(surplusNext.toLocaleString('en-US'))}</strong> VNĐ`
                 : `<strong>e)</strong> Tổng số nộp thiếu là <strong>${escapeHtml(formatC12Cell(deficitNext, {}) || '0')}</strong> đồng${banksHtml}`;
-            const signerLines = String(m.signerTitle || 'GIÁM ĐỐC').split('\\n').map(l => `<div>${escapeHtml(l)}</div>`).join('');
+            const signerLines = String(m.signerTitle || 'GIÁM ĐỐC').split('\n').map(l => `<div>${escapeHtml(l)}</div>`).join('');
             document.getElementById('a4-page-2').innerHTML = `
                 <table class="c12-table" style="margin-bottom:10px;">${buildTableHeaderHtml()}<tbody>${buildIndicatorRowsHtml(codes)}</tbody></table>
                 <div style="font-size:9.8pt;line-height:1.4;">
@@ -1197,7 +1388,8 @@ Export
                     const snap = { fileName: file.name, sheetsData, sheetName: firstSheet, selectedRowIdx: 0, updatedAt: nowIso };
                     await saveExcelSnapshotToDB(snap);
                     updateStorageStatusBanner(snap);
-                    showToast(`Đã thay thế & lưu cố định "${file.name}".`, 'success');
+                    const ghOk = await syncSnapshotToGithub(snap, false);
+                    showToast(ghOk ? `Đã lưu & tự đồng bộ "${file.name}" lên GitHub.` : `Đã lưu "${file.name}" trên máy (chưa cấu hình/đồng bộ GitHub).`, 'success');
                 } catch { showToast('Lỗi đọc file Excel!', 'error'); }
                 finally { document.getElementById('excel-file-input').value = ''; }
             };
